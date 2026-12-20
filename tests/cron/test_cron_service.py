@@ -1181,6 +1181,36 @@ def test_update_job_fields_validation_and_protection(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_queued_text_edit_keeps_run_completed_before_merge(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "cron" / "jobs.json"
+    editor = CronService(path)
+    now = 1000
+    monkeypatch.setattr("nanobot.cron.service._now_ms", lambda: now)
+
+    async def edit_during_run(job: CronJob) -> None:
+        editor.update_job(job.id, name="renamed", message="new")
+
+    worker = CronService(path, on_job=edit_during_run)
+    created = editor.add_job(
+        "original", CronSchedule(kind="every", every_ms=1000), "old", **_bound_chat()
+    )
+    worker._running = True
+    job = worker.get_job(created.id)
+    assert job is not None
+    now = 2000
+    await worker._execute_job(job)
+    worker._save_store()
+
+    merged = worker.get_job(created.id)
+    assert merged is not None
+    assert merged.name == "renamed"
+    assert merged.payload.message == "new"
+    assert merged.state.next_run_at_ms == 3000
+    assert merged.state.last_status == "ok"
+    assert len(merged.state.run_history) == 1
+
+
+@pytest.mark.asyncio
 async def test_update_job_preserves_run_history(tmp_path) -> None:
     store_path = tmp_path / "cron" / "jobs.json"
     service = CronService(store_path, on_job=lambda _: asyncio.sleep(0))
