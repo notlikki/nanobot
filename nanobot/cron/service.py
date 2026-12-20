@@ -324,7 +324,16 @@ class CronService:
                         action = json.loads(line)
                         if "action" not in action:
                             continue
-                        if action["action"] == "del":
+                        if action["action"] == "edit":
+                            params = action["params"]
+                            current = jobs_map.get(params["id"])
+                            if current and current.payload.binding_version == params["binding_version"]:
+                                if "name" in params:
+                                    current.name = params["name"]
+                                if "message" in params:
+                                    current.payload.message = params["message"]
+                                current.updated_at_ms = max(current.updated_at_ms, params["updated_at_ms"])
+                        elif action["action"] == "del":
                             _del(action.get("params", {}))
                         else:
                             _update(action.get("params", {}))
@@ -669,7 +678,7 @@ class CronService:
 
     def _append_action(
         self,
-        action: Literal["add", "del", "update"],
+        action: Literal["add", "del", "update", "edit"],
         params: dict[str, Any],
     ) -> None:
         self.store_path.parent.mkdir(parents=True, exist_ok=True)
@@ -952,6 +961,18 @@ class CronService:
         if self._should_persist_store():
             self._save_store()
             self._arm_timer()
+        elif (
+            schedule is None and deliver is None and channel is ... and to is ...
+            and delete_after_run is None and is_bound_cron_job(job)
+        ):
+            # A run can finish before the worker reads this action. Never replay old run state.
+            self._append_action("edit", {
+                "id": job.id,
+                "binding_version": job.payload.binding_version,
+                "updated_at_ms": job.updated_at_ms,
+                **({"name": name} if name is not None else {}),
+                **({"message": message} if message is not None else {}),
+            })
         else:
             self._append_action("update", asdict(job))
 
